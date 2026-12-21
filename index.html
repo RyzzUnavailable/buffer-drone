@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Buffer Drone</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font:14px system-ui,sans-serif;height:100vh;height:100dvh;display:flex;flex-direction:column;background:#0f141a;color:#eef}
+#map{flex:1}
+#panel{padding:8px 8px calc(8px + env(safe-area-inset-bottom));display:grid;gap:8px}
+#info{padding:8px;background:#1b232d;border-radius:8px;line-height:1.5}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+button,label{background:#263241;color:#eef;border:0;border-radius:8px;padding:8px;min-height:40px;font:inherit}
+button.on{background:#0a7d5a}
+label{display:flex;gap:8px;align-items:center;justify-content:space-between}
+input{width:56px;background:#0f141a;color:#eef;border:0;border-radius:4px;padding:4px;font:inherit}
+.v{width:16px;height:16px;border-radius:50%;background:#ffd400;border:2px solid #000}
+</style></head><body>
+<div id="map"></div>
+<div id="panel">
+<div id="info"></div>
+<div class="row"><label style="grid-column:span 2">Buffer (m)<input id="buf" type="number" inputmode="decimal" value="5" min="1" step="0.5"></label>
+<label style="grid-column:span 2">Gedung (m)<input id="tg" type="number" inputmode="decimal" value="10" min="1" step="0.5"></label></div>
+<div class="row"><button id="add" class="on">Tandai</button><button id="undo">Undo</button><button id="clear">Hapus</button><button id="gps">GPS</button></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let pts=[],adding=true,me,acc,watch,last,follow=true;
+try{const s=JSON.parse(localStorage.getItem('bufdrone'));if(s){pts=s.pts;$('buf').value=s.buf;$('tg').value=s.tg}}catch(e){}
+const map=L.map('map',{maxZoom:22}).setView(pts[0]||[2.15,117.5],pts.length?20:13);
+const esri=u=>L.tileLayer(u+'/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:22,maxNativeZoom:18,attribution:'Esri, Maxar, Earthstar Geographics'});
+const bases={'Esri':esri('https://server.arcgisonline.com'),'Esri Clarity':esri('https://clarity.maptiles.arcgis.com'),'Google (API key)':L.layerGroup()};
+const gg=bases['Google (API key)'];
+let ggSes,ggKey,ggText='';
+async function google(){
+  let k='';try{k=localStorage.getItem('gkey')||''}catch(e){}
+  if(!k)k=(prompt('Tempel API key Google (Map Tiles API). Disimpan di HP ini saja.')||'').trim();
+  if(!k)return back();
+  try{
+    const r=await fetch('https://tile.googleapis.com/v1/createSession?key='+encodeURIComponent(k),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapType:'satellite',language:'id',region:'ID'})});
+    const j=await r.json();if(!j.session)throw Error(j.error?j.error.message:'session gagal');
+    ggSes=j.session;ggKey=encodeURIComponent(k);try{localStorage.setItem('gkey',k)}catch(e){}
+    gg.clearLayers().addLayer(L.tileLayer('https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session='+ggSes+'&key='+ggKey,{maxZoom:22,maxNativeZoom:20,attribution:'Google'}));
+    credit();
+  }catch(e){try{localStorage.removeItem('gkey')}catch(_){}alert('Google gagal: '+e.message);back()}
+}
+function back(){map.removeLayer(gg);bases.Esri.addTo(map)}
+async function credit(){
+  if(!ggSes||!map.hasLayer(gg))return;
+  const x=map.getBounds();
+  try{const j=await(await fetch(`https://tile.googleapis.com/tile/v1/viewport?session=${ggSes}&key=${ggKey}&zoom=${Math.min(Math.round(map.getZoom()),20)}&north=${x.getNorth()}&south=${x.getSouth()}&east=${x.getEast()}&west=${x.getWest()}`)).json();
+    if(ggText)map.attributionControl.removeAttribution(ggText);ggText=j.copyright||'';if(ggText)map.attributionControl.addAttribution(ggText)}catch(e){}
+}
+bases.Esri.addTo(map);
+L.control.layers(bases).addTo(map);
+map.on('baselayerchange',e=>{if(e.layer===gg)google();else if(ggText){map.attributionControl.removeAttribution(ggText);ggText=''}});
+map.on('moveend',credit);
+L.control.scale({imperial:false}).addTo(map);
+const layer=L.layerGroup().addTo(map);
+function draw(){
+  layer.clearLayers();
+  const b=Math.max(+$('buf').value||5,1),t=Math.max(+$('tg').value||10,1);
+  let txt=pts.length<3?`Tap sudut gedung berurutan (${pts.length}/min. 3)`:'';
+  if(pts.length>=3){
+    const ring=pts.map(p=>[p[1],p[0]]);ring.push(ring[0]);
+    const poly=turf.polygon([ring]);
+    const out=turf.buffer(poly,b,{units:'meters',steps:16});
+    L.geoJSON(poly,{interactive:false,style:{color:'#ffd400',weight:2,fillOpacity:.15}}).addTo(layer);
+    L.geoJSON(out,{interactive:false,style:{color:'#00e5ff',weight:3,fill:false,dashArray:'8 8'}}).addTo(layer);
+    const len=turf.length(turf.polygonToLine(out),{units:'meters'});
+    const per=Math.ceil(len/1.4);
+    txt=`Keliling lintasan <b>${len.toFixed(0)} m</b><br>Track 1: <b>${t<5?2:3} m</b>, gimbal 0°<br>Track 2: <b>${t+2} m</b>, gimbal -35°<br>±<b>${per}</b> foto/track${t>10?'<br>⚠️ Di atas 10 m, 2 track bakal ada celah':''}`;
+  } else if(pts.length==2)L.polyline(pts,{color:'#ffd400'}).addTo(layer);
+  pts.forEach((p,i)=>{const m=L.marker(p,{draggable:true,icon:L.divIcon({className:'v',iconSize:[16,16]})}).addTo(layer);
+    m.on('dragend',e=>{const c=e.target.getLatLng();pts[i]=[c.lat,c.lng];draw()})});
+  if(last&&pts.length>=3){
+    const me2=turf.point([last.longitude,last.latitude]);
+    const ring=pts.map(p=>[p[1],p[0]]);ring.push(ring[0]);
+    const d=turf.pointToLineDistance(me2,turf.lineString(ring),{units:'meters'});
+    txt+=`<br>HP-mu ±${d.toFixed(0)} m dari tembok (akurasi ±${last.accuracy.toFixed(0)} m)`;
+  }
+  $('info').innerHTML=txt;
+  try{localStorage.setItem('bufdrone',JSON.stringify({pts,buf:$('buf').value,tg:$('tg').value}))}catch(e){}
+}
+map.on('click',e=>{if(adding){pts.push([e.latlng.lat,e.latlng.lng]);draw()}});
+map.on('dragstart',()=>follow=false);
+$('add').onclick=()=>{adding=!adding;$('add').classList.toggle('on',adding);$('add').textContent=adding?'Tandai':'Terkunci'};
+$('undo').onclick=()=>{pts.pop();draw()};
+$('clear').onclick=()=>{if(confirm('Hapus semua titik?')){pts=[];draw()}};
+$('buf').oninput=$('tg').oninput=draw;
+$('gps').onclick=()=>{
+  follow=true;
+  if(watch!==undefined){if(last)map.setView([last.latitude,last.longitude],20);return}
+  if(!navigator.geolocation){alert('HP ini tidak mendukung GPS di browser');return}
+  $('gps').classList.add('on');
+  watch=navigator.geolocation.watchPosition(p=>{
+    last=p.coords;const ll=[last.latitude,last.longitude];
+    if(!me){me=L.circleMarker(ll,{radius:6,color:'#fff',fillColor:'#2a7fff',fillOpacity:1}).addTo(map);acc=L.circle(ll,{radius:last.accuracy,weight:1,interactive:false}).addTo(map);map.setView(ll,20)}
+    me.setLatLng(ll);acc.setLatLng(ll).setRadius(last.accuracy);if(follow)map.panTo(ll);draw();
+  },e=>{alert('GPS gagal: '+e.message);navigator.geolocation.clearWatch(watch);watch=undefined;$('gps').classList.remove('on')},{enableHighAccuracy:true,maximumAge:0});
+};
+draw();
+</script></body></html>
