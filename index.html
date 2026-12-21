@@ -21,6 +21,8 @@ input{width:56px;background:#0f141a;color:#eef;border:0;border-radius:4px;paddin
 <div id="map"></div>
 <div id="panel">
 <div id="info"></div>
+<div class="row"><label style="grid-column:span 2;justify-content:center">📷 Foto drone<input id="foto" type="file" accept="image/*" hidden></label><button id="geser">Geser foto</button><button id="buang">Buang foto</button></div>
+<div id="atur" hidden class="row"><label style="grid-column:span 2">Tinggi foto<input id="fh" type="number" inputmode="decimal" value="40"></label><label style="grid-column:span 2">Putar °<input id="fr" type="number" value="0" step="2"></label></div>
 <div class="row"><label style="grid-column:span 2">Buffer (m)<input id="buf" type="number" inputmode="decimal" value="5" min="1" step="0.5"></label>
 <label style="grid-column:span 2">Gedung (m)<input id="tg" type="number" inputmode="decimal" value="10" min="1" step="0.5"></label></div>
 <div class="row"><button id="add" class="on">Tandai</button><button id="undo">Undo</button><button id="clear">Hapus</button><button id="gps">GPS</button></div>
@@ -31,32 +33,17 @@ let pts=[],adding=true,me,acc,watch,last,follow=true;
 try{const s=JSON.parse(localStorage.getItem('bufdrone'));if(s){pts=s.pts;$('buf').value=s.buf;$('tg').value=s.tg}}catch(e){}
 const map=L.map('map',{maxZoom:22}).setView(pts[0]||[2.15,117.5],pts.length?20:13);
 const esri=u=>L.tileLayer(u+'/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:22,maxNativeZoom:18,attribution:'Esri, Maxar, Earthstar Geographics'});
-const bases={'Esri':esri('https://server.arcgisonline.com'),'Esri Clarity':esri('https://clarity.maptiles.arcgis.com'),'Google (API key)':L.layerGroup()};
-const gg=bases['Google (API key)'];
-let ggSes,ggKey,ggText='';
-async function google(){
-  let k='';try{k=localStorage.getItem('gkey')||''}catch(e){}
-  if(!k)k=(prompt('Tempel API key Google (Map Tiles API). Disimpan di HP ini saja.')||'').trim();
-  if(!k)return back();
-  try{
-    const r=await fetch('https://tile.googleapis.com/v1/createSession?key='+encodeURIComponent(k),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mapType:'satellite',language:'id',region:'ID'})});
-    const j=await r.json();if(!j.session)throw Error(j.error?j.error.message:'session gagal');
-    ggSes=j.session;ggKey=encodeURIComponent(k);try{localStorage.setItem('gkey',k)}catch(e){}
-    gg.clearLayers().addLayer(L.tileLayer('https://tile.googleapis.com/v1/2dtiles/{z}/{x}/{y}?session='+ggSes+'&key='+ggKey,{maxZoom:22,maxNativeZoom:20,attribution:'Google'}));
-    credit();
-  }catch(e){try{localStorage.removeItem('gkey')}catch(_){}alert('Google gagal: '+e.message);back()}
-}
-function back(){map.removeLayer(gg);bases.Esri.addTo(map)}
-async function credit(){
-  if(!ggSes||!map.hasLayer(gg))return;
-  const x=map.getBounds();
-  try{const j=await(await fetch(`https://tile.googleapis.com/tile/v1/viewport?session=${ggSes}&key=${ggKey}&zoom=${Math.min(Math.round(map.getZoom()),20)}&north=${x.getNorth()}&south=${x.getSouth()}&east=${x.getEast()}&west=${x.getWest()}`)).json();
-    if(ggText)map.attributionControl.removeAttribution(ggText);ggText=j.copyright||'';if(ggText)map.attributionControl.addAttribution(ggText)}catch(e){}
-}
-bases.Esri.addTo(map);
+const keyed=(store,label,url,opt)=>{const g=L.layerGroup();g.load=()=>{let k='';try{k=localStorage.getItem(store)||''}catch(e){}
+  if(!k)k=(prompt('Tempel '+label+'. Disimpan di HP ini saja.')||'').trim();
+  if(!k)return back();try{localStorage.setItem(store,k)}catch(e){}
+  const t=L.tileLayer(url+encodeURIComponent(k),{maxZoom:22,maxNativeZoom:19,...opt});let ok=false,bad=0;
+  t.on('tileload',()=>ok=true);t.on('tileerror',()=>{if(!ok&&++bad===4){try{localStorage.removeItem(store)}catch(e){}alert('Tile gagal dimuat, cek key-nya');back()}});
+  g.clearLayers().addLayer(t)};return g};
+const wb=id=>L.tileLayer('https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile/'+id+'/{z}/{y}/{x}',{maxZoom:22,maxNativeZoom:18,attribution:'Esri Wayback, Maxar, Earthstar Geographics'});
+const bases={'Esri terbaru':esri('https://server.arcgisonline.com'),'Esri arsip 2024':wb(16453),'Esri arsip 2022':wb(45134),'Esri arsip 2020':wb(29260),'Esri arsip 2019':wb(4756),
+'OpenStreetMap (jalan)':L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:22,maxNativeZoom:19,attribution:'© OpenStreetMap'})};
+bases['Esri terbaru'].addTo(map);
 L.control.layers(bases).addTo(map);
-map.on('baselayerchange',e=>{if(e.layer===gg)google();else if(ggText){map.attributionControl.removeAttribution(ggText);ggText=''}});
-map.on('moveend',credit);
 L.control.scale({imperial:false}).addTo(map);
 const layer=L.layerGroup().addTo(map);
 function draw(){
@@ -84,7 +71,22 @@ function draw(){
   $('info').innerHTML=txt;
   try{localStorage.setItem('bufdrone',JSON.stringify({pts,buf:$('buf').value,tg:$('tg').value}))}catch(e){}
 }
-map.on('click',e=>{if(adding){pts.push([e.latlng.lat,e.latlng.lng]);draw()}});
+let img,ov,fc,moving=false;
+function photo(){
+  if(ov){map.removeLayer(ov);ov=null}
+  $('atur').hidden=!img;if(!img)return;
+  const h=Math.max(+$('fh').value||40,5),w=h*17.3/12.29,ht=w*img.height/img.width,a=(+$('fr').value||0)*Math.PI/180;
+  const px=Math.min(img.width,2000),k=px/img.width,iw=px,ih=img.height*k;
+  const c=document.createElement('canvas'),co=Math.abs(Math.cos(a)),si=Math.abs(Math.sin(a));
+  c.width=iw*co+ih*si;c.height=iw*si+ih*co;const x=c.getContext('2d');x.translate(c.width/2,c.height/2);x.rotate(a);x.drawImage(img,-iw/2,-ih/2,iw,ih);
+  const mW=w*c.width/iw,mH=ht*c.height/ih,dy=mH/2/111320,dx=mW/2/(111320*Math.cos(fc.lat*Math.PI/180));
+  ov=L.imageOverlay(c.toDataURL('image/png'),[[fc.lat-dy,fc.lng-dx],[fc.lat+dy,fc.lng+dx]]).addTo(map);
+}
+$('foto').onchange=e=>{const f=e.target.files[0];if(!f)return;const i=new Image();i.onload=()=>{img=i;fc=map.getCenter();photo();map.fitBounds(ov.getBounds())};i.src=URL.createObjectURL(f);e.target.value=''};
+$('fh').onchange=$('fr').onchange=photo;
+$('geser').onclick=()=>{if(!img)return;moving=!moving;$('geser').classList.toggle('on',moving);$('geser').textContent=moving?'Tap pusat baru':'Geser foto'};
+$('buang').onclick=()=>{img=null;moving=false;$('geser').classList.remove('on');$('geser').textContent='Geser foto';photo()};
+map.on('click',e=>{if(moving){fc=e.latlng;photo();$('geser').click();return}if(adding){pts.push([e.latlng.lat,e.latlng.lng]);draw()}});
 map.on('dragstart',()=>follow=false);
 $('add').onclick=()=>{adding=!adding;$('add').classList.toggle('on',adding);$('add').textContent=adding?'Tandai':'Terkunci'};
 $('undo').onclick=()=>{pts.pop();draw()};
